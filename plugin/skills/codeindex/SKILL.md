@@ -71,9 +71,13 @@ Ask what the question actually is, then pick:
 
 Dependency questions: `get_imports` (`path`) for what a file needs, and
 `get_imported_by` (`path`) for what needs it. Orientation: `get_tree`,
-`get_hot_files`, `status`. Audits: `analyze` with one of 22 analyses
+`get_hot_files`, `status`. Audits: `analyze` with one of 24 analyses
 (`security`, `dead_code`, `cycles`, `architecture`, `unwrap_audit`, `clones`,
-`duplication`, `health`, …).
+`near_clones`, `complexity`, `duplication`, `health`, …).
+
+Before you write a new function, run `analyze` with `near_clones` or
+`find_symbol` for the job it does: a second copy of a loop with other bounds is
+the finding the `PostToolUse` hook returns after the edit.
 
 Production-cost questions have their own analyses. Ask `spawn_scan` what starts
 an interpreter on a timer, `field_contention` which declared-state field two

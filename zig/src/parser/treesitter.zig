@@ -261,6 +261,7 @@ pub const Parser = struct {
             }
         }
 
+        if (language == .vyper) try structure.vyper_declarations(self.allocator, content, &symbols);
         try drop_local_bindings(self.allocator, &symbols);
 
         const extracted = try structure.extract(self.allocator, language, content, root_node);
@@ -390,7 +391,11 @@ pub const Parser = struct {
         }
         return switch (language) {
             .rust => tree_sitter_rust(),
-            .python => tree_sitter_python(),
+            // Vyper is a subset of the Python syntax: the Python grammar reads its
+            // functions, decorators and statements. Its `struct`, `event`,
+            // `interface` and `flag` blocks parse as errors, and
+            // `vyper_declarations` in structure.zig reads them.
+            .python, .vyper => tree_sitter_python(),
             .go => tree_sitter_go(),
             .zig => tree_sitter_zig(),
             .c => tree_sitter_c(),
@@ -433,7 +438,7 @@ pub const Parser = struct {
         _ = self;
         return switch (language) {
             .rust => rust_tags,
-            .python => python_tags,
+            .python, .vyper => python_tags,
             .go => go_tags,
             .typescript, .javascript => ts_tags,
             .c => c_tags,

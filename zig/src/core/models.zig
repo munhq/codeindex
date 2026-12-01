@@ -28,6 +28,7 @@ pub const Language = enum {
     dockerfile,
     protobuf,
     solidity,
+    vyper,
     nix,
     r,
     scala,
@@ -100,6 +101,7 @@ pub const Language = enum {
         if (std.mem.eql(u8, ext, "dockerfile")) return .dockerfile;
         if (std.mem.eql(u8, ext, "proto")) return .protobuf;
         if (std.mem.eql(u8, ext, "sol")) return .solidity;
+        if (std.mem.eql(u8, ext, "vy") or std.mem.eql(u8, ext, "vyi")) return .vyper;
         if (std.mem.eql(u8, ext, "nix")) return .nix;
         if (std.mem.eql(u8, ext, "r")) return .r;
         if (std.mem.eql(u8, ext, "scala")) return .scala;

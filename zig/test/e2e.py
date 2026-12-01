@@ -1006,6 +1006,8 @@ def main():
         tool(26, "analyze", {"analysis": "call_cost"}),
         tool(27, "analyze", {"analysis": "dead_code"}),
         tool(28, "analyze", {"analysis": "db_schema"}),
+        tool(29, "analyze", {"analysis": "near_clones"}),
+        tool(30, "analyze", {"analysis": "complexity"}),
     ]
     m = rpc(ws, calls)
 
@@ -1075,7 +1077,7 @@ def main():
     parsed = {}
     for i, name in ((20, "spawn_scan"), (21, "field_contention"), (22, "logic_shapes"),
                     (23, "leak_shapes"), (24, "deps"), (25, "health"), (26, "call_cost"),
-                    (27, "dead_code"), (28, "db_schema")):
+                    (27, "dead_code"), (28, "db_schema"), (29, "near_clones"), (30, "complexity")):
         check(i in m, f"analyze({name}) answered")
         try:
             parsed[name] = json.loads(text(m[i]))

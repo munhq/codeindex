@@ -86,8 +86,8 @@ Dependencies and impact:
 Orientation and audits:
 
 - `get_tree`, `get_hot_files`, `status`, `read_file`, `index_workspace`.
-- `analyze` (kind) — 22 analyses: security, dead_code, cycles, architecture,
-  unwrap_audit, clones, duplication, health and others. Production-cost
+- `analyze` (kind) — 24 analyses: security, dead_code, cycles, architecture,
+  unwrap_audit, clones, near_clones, complexity, duplication, health and others. Production-cost
   analyses: spawn_scan (an interpreter on a timer), field_contention (one field,
   two owners), logic_shapes (a fixed size against its deploy unit's limit, and replicas ×
   pool size against a pooler), call_cost

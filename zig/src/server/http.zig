@@ -17,6 +17,8 @@ const coupling = @import("../analysis/coupling.zig");
 const cycles = @import("../analysis/cycles.zig");
 const duplication = @import("../analysis/duplication.zig");
 const clones = @import("../analysis/clones.zig");
+const near_clones = @import("../analysis/near_clones.zig");
+const complexity = @import("../analysis/complexity.zig");
 const plan_change = @import("../analysis/plan_change.zig");
 const spawn_scan = @import("../analysis/spawn_scan.zig");
 const dep_inventory = @import("../analysis/dep_inventory.zig");
@@ -1172,6 +1174,55 @@ pub const Server = struct {
                     try w.writeAll("]}");
                 }
                 try w.print("],\"truncated\":{s}}}", .{if (report.groups.len > top) "true" else "false"});
+            } else if (std.mem.eql(u8, analysis_type, "near_clones")) {
+                var report = try near_clones.analyze(aa, self.exp);
+                defer report.deinit(aa);
+                try w.print("{{\"families\":{d},\"pairs\":{d},\"groups\":[", .{ report.families.len, report.pairs.len });
+                const top: usize = 40;
+                const n = @min(report.families.len, top);
+                for (report.families[0..n], 0..) |fam, i| {
+                    if (i > 0) try w.writeAll(",");
+                    try w.print("{{\"max_containment_pct\":{d},\"max_shared_shingles\":{d},\"functions\":[", .{ fam.max_pct, fam.max_shared });
+                    for (fam.members, 0..) |m, j| {
+                        if (j > 0) try w.writeAll(",");
+                        const mem = report.members[m];
+                        try w.writeAll("{\"name\":");
+                        try write_json_string(w, mem.name);
+                        try w.writeAll(",\"file\":");
+                        try write_json_string(w, mem.file);
+                        try w.print(",\"line\":{d},\"end_line\":{d}}}", .{ mem.line, mem.end_line });
+                    }
+                    try w.writeAll("]}");
+                }
+                try w.print("],\"truncated\":{s}}}", .{if (report.families.len > top) "true" else "false"});
+            } else if (std.mem.eql(u8, analysis_type, "complexity")) {
+                var report = try complexity.analyze(aa, self.exp);
+                defer report.deinit(aa);
+                try w.print("{{\"measured_functions\":{d},\"limits\":{{\"lines\":{d},\"params\":{d},\"branches\":{d},\"depth\":{d},\"file_lines\":{d}}},\"over_limit\":{d},\"functions\":[", .{
+                    report.measured,      complexity.max_lines,      complexity.max_params, complexity.max_branches,
+                    complexity.max_depth, complexity.max_file_lines, report.functions.len,
+                });
+                const top: usize = 60;
+                const n = @min(report.functions.len, top);
+                for (report.functions[0..n], 0..) |f, i| {
+                    if (i > 0) try w.writeAll(",");
+                    try w.writeAll("{\"name\":");
+                    try write_json_string(w, f.name);
+                    try w.writeAll(",\"file\":");
+                    try write_json_string(w, f.file);
+                    try w.print(",\"line\":{d},\"end_line\":{d},\"lines\":{d},\"params\":{d},\"branches\":{d},\"depth\":{d}}}", .{
+                        f.line, f.end_line, f.measure.lines, f.measure.params, f.measure.branches, f.measure.depth,
+                    });
+                }
+                try w.print("],\"large_files\":{d},\"files\":[", .{report.files.len});
+                const fn_top = @min(report.files.len, top);
+                for (report.files[0..fn_top], 0..) |f, i| {
+                    if (i > 0) try w.writeAll(",");
+                    try w.writeAll("{\"file\":");
+                    try write_json_string(w, f.file);
+                    try w.print(",\"code_lines\":{d},\"functions\":{d}}}", .{ f.code_lines, f.functions });
+                }
+                try w.print("],\"truncated\":{s}}}", .{if (report.functions.len > top or report.files.len > top) "true" else "false"});
             } else if (std.mem.eql(u8, analysis_type, "health")) {
                 // One-call repo health: structure + risk + waste, with a verdict.
                 var dead = try dead_code.find_dead_code(aa, self.exp);
@@ -1195,15 +1246,21 @@ pub const Server = struct {
                 defer dup.deinit(aa);
                 var cln = try clones.analyze(aa, self.exp);
                 defer cln.deinit(aa);
+                var near = try near_clones.analyze(aa, self.exp);
+                defer near.deinit(aa);
+                var cx = try complexity.analyze(aa, self.exp);
+                defer cx.deinit(aa);
 
                 try w.print("{{\"files\":{d},\"symbols\":{d},\"dependency_edges\":{d}," ++
                     "\"security_critical\":{d},\"security_total\":{d},\"panic_sites\":{d}," ++
                     "\"circular_deps\":{d},\"god_modules\":{d},\"dead_symbols\":{d}," ++
-                    "\"duplicate_names\":{d},\"clone_groups\":{d},\"cloned_functions\":{d},", .{
+                    "\"duplicate_names\":{d},\"clone_groups\":{d},\"cloned_functions\":{d}," ++
+                    "\"near_clone_families\":{d},\"complex_functions\":{d},\"large_files\":{d},", .{
                     self.exp.file_count(), self.exp.symbol_count(), coup.total_edges,
                     sec.critical,          sec.total,               panic_sites,
                     cyc.cycles.len,        coup.god_modules.len,    dead.dead.len,
                     dup.total_clusters,    cln.total_groups,        cln.total_cloned_fns,
+                    near.families.len,     cx.functions.len,        cx.files.len,
                 });
                 // Top reinvented/duplicated definitions — the "are we reusing?" answer.
                 try w.writeAll("\"top_duplication\":[");
@@ -1223,6 +1280,16 @@ pub const Server = struct {
                     try w.print("{{\"lines\":{d},\"copies\":{d},\"example\":", .{ g.lines, g.members.len });
                     try write_json_string(w, g.members[0].name);
                     try w.writeAll("}");
+                }
+                // The largest files: a file of thousands of lines is a god
+                // module whatever its imports say.
+                try w.writeAll("],\"top_large_files\":[");
+                const ln = @min(cx.files.len, 8);
+                for (cx.files[0..ln], 0..) |f, i| {
+                    if (i > 0) try w.writeAll(",");
+                    try w.writeAll("{\"file\":");
+                    try write_json_string(w, f.file);
+                    try w.print(",\"code_lines\":{d}}}", .{f.code_lines});
                 }
                 try w.writeAll("],\"top_god_modules\":[");
                 const gn = @min(coup.god_modules.len, 8);
@@ -1436,7 +1503,7 @@ pub const Server = struct {
                 }
                 try w.writeAll("]}");
             } else {
-                try w.print("Unknown analysis: {s}. Available: security, dead_code, unwrap_audit, test_coverage, architecture, crossref, type_drift, db_schema, migration_parity, manifest_compliance, literal_scan, coupling, cycles, duplication, clones, spawn_scan, deps, leak_shapes, logic_shapes, call_cost, field_contention, health", .{analysis_type});
+                try w.print("Unknown analysis: {s}. Available: security, dead_code, unwrap_audit, test_coverage, architecture, crossref, type_drift, db_schema, migration_parity, manifest_compliance, literal_scan, coupling, cycles, duplication, clones, near_clones, complexity, spawn_scan, deps, leak_shapes, logic_shapes, call_cost, field_contention, health", .{analysis_type});
             }
         } else if (std.mem.eql(u8, tool, "read_file")) {
             const path = get_string_arg(args, "path") orelse "";
@@ -1644,7 +1711,7 @@ pub const Server = struct {
             // index_workspace
             "{\"name\":\"index_workspace\",\"description\":\"Index or re-index a project directory. If you work in another checkout than the one this session started in (a second worktree, a work folder), pass its root: the session moves to that project's index and every later call answers from it.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Absolute path of the project root to index\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":false,\"openWorldHint\":false,\"destructiveHint\":false}}",
             // analyze
-            "{\"name\":\"analyze\",\"description\":\"Run code analysis. Types: security, dead_code, unwrap_audit, test_coverage, architecture, crossref, type_drift, db_schema, migration_parity, manifest_compliance, literal_scan, coupling, cycles, duplication, clones, spawn_scan, deps, leak_shapes, logic_shapes, call_cost, field_contention, health\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"analysis\":{\"type\":\"string\",\"description\":\"Analysis type: security, dead_code, unwrap_audit, test_coverage, architecture, crossref, type_drift, db_schema, migration_parity, manifest_compliance, literal_scan, coupling, cycles, duplication, clones, spawn_scan, deps, leak_shapes, logic_shapes, call_cost, field_contention, health\"}},\"required\":[\"analysis\"]},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false,\"destructiveHint\":false}}",
+            "{\"name\":\"analyze\",\"description\":\"Run code analysis. Types: security, dead_code, unwrap_audit, test_coverage, architecture, crossref, type_drift, db_schema, migration_parity, manifest_compliance, literal_scan, coupling, cycles, duplication, clones, near_clones, complexity, spawn_scan, deps, leak_shapes, logic_shapes, call_cost, field_contention, health\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"analysis\":{\"type\":\"string\",\"description\":\"Analysis type: security, dead_code, unwrap_audit, test_coverage, architecture, crossref, type_drift, db_schema, migration_parity, manifest_compliance, literal_scan, coupling, cycles, duplication, clones, near_clones, complexity, spawn_scan, deps, leak_shapes, logic_shapes, call_cost, field_contention, health\"}},\"required\":[\"analysis\"]},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false,\"destructiveHint\":false}}",
             // read_file
             "{\"name\":\"read_file\",\"description\":\"Read file contents with optional line range. Returns content with line numbers.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File path relative to workspace root\"},\"start_line\":{\"type\":\"integer\",\"description\":\"Start line (1-based, default 1)\"},\"end_line\":{\"type\":\"integer\",\"description\":\"End line (inclusive, default: end of file)\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false,\"destructiveHint\":false}}",
             // read_symbol

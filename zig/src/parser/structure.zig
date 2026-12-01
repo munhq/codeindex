@@ -43,7 +43,7 @@ pub fn classify(
         .rust => {
             if (in_trait_impl(def_node)) flags.implements = true;
         },
-        .python => {
+        .python, .vyper => {
             if (is_dunder(name)) flags.implements = true;
             if (in_subclass(def_node)) flags.implements = true;
         },
@@ -98,7 +98,7 @@ pub fn visibility_of(language: models.Language, kind: models.SymbolKind, prefix:
                 else => .private,
             };
         },
-        .python => {
+        .python, .vyper => {
             if (is_dunder(name)) return .public;
             if (name.len > 0 and name[0] == '_') return .private;
             return .public;
@@ -232,7 +232,7 @@ const AttributeIter = struct {
     fn is_comment(self: *AttributeIter, line: []const u8) bool {
         if (std.mem.startsWith(u8, line, "//") or std.mem.startsWith(u8, line, "/*") or std.mem.startsWith(u8, line, "*")) return true;
         return switch (self.language) {
-            .python, .ruby, .elixir => line[0] == '#',
+            .python, .vyper, .ruby, .elixir => line[0] == '#',
             else => false,
         };
     }
@@ -264,7 +264,7 @@ fn attribute_name(language: models.Language, line: []const u8) ?[]const u8 {
             if (line[0] != '[') return null;
             rest = line[1..];
         },
-        .python, .java, .kotlin, .typescript, .javascript, .scala, .swift, .dart => {
+        .python, .vyper, .java, .kotlin, .typescript, .javascript, .scala, .swift, .dart => {
             if (line[0] != '@') return null;
             rest = line[1..];
         },
@@ -318,6 +318,58 @@ fn inert_attribute(attr: []const u8) bool {
         if (std.mem.eql(u8, base, a) or std.mem.eql(u8, attr, a)) return true;
     }
     return false;
+}
+
+// ── Vyper declarations ───────────────────────────────────────────────────────
+
+/// The Vyper keywords that open a declaration block, and the kind of each.
+const vyper_blocks = [_]struct { keyword: []const u8, kind: models.SymbolKind }{
+    .{ .keyword = "struct ", .kind = .@"struct" },
+    .{ .keyword = "event ", .kind = .@"struct" },
+    .{ .keyword = "interface ", .kind = .interface },
+    .{ .keyword = "flag ", .kind = .@"enum" },
+    .{ .keyword = "enum ", .kind = .@"enum" },
+};
+
+/// Add the `struct`, `event`, `interface`, `flag` and `enum` blocks of a Vyper
+/// file. They are not Python syntax, so the Python grammar parses them as
+/// errors and its tags query does not see them. Each block starts at column 0
+/// with `<keyword> <Name>:` and ends at the last indented line after it.
+pub fn vyper_declarations(allocator: std.mem.Allocator, content: []const u8, symbols: *std.ArrayList(models.Symbol)) !void {
+    var lines = std.ArrayList([]const u8).empty;
+    defer lines.deinit(allocator);
+    var it = std.mem.splitScalar(u8, content, '\n');
+    while (it.next()) |l| try lines.append(allocator, l);
+
+    for (lines.items, 0..) |line, row| {
+        for (&vyper_blocks) |b| {
+            if (!std.mem.startsWith(u8, line, b.keyword)) continue;
+            const rest = line[b.keyword.len..];
+            var end: usize = 0;
+            while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_')) end += 1;
+            if (end == 0) break;
+            const after = std.mem.trimEnd(u8, rest[end..], " \t\r");
+            if (!std.mem.startsWith(u8, after, ":")) break;
+
+            var last = row;
+            var next = row + 1;
+            while (next < lines.items.len) : (next += 1) {
+                const n = lines.items[next];
+                const t = std.mem.trim(u8, n, " \t\r");
+                if (t.len == 0) continue;
+                if (n[0] != ' ' and n[0] != '\t') break;
+                last = next;
+            }
+            try symbols.append(allocator, .{
+                .name = try allocator.dupe(u8, rest[0..end]),
+                .kind = b.kind,
+                .line_start = row,
+                .line_end = last,
+                .visibility = .public,
+            });
+            break;
+        }
+    }
 }
 
 // ── Calls and loops ──────────────────────────────────────────────────────────
@@ -464,7 +516,7 @@ fn visit(
 /// no calls, and the shell has its own command-word scan in `spawn_scan`.
 fn walks_calls(language: models.Language) bool {
     return switch (language) {
-        .rust, .python, .go, .typescript, .javascript, .zig, .c, .cpp, .java, .ruby, .c_sharp, .kotlin, .lua, .scala, .swift, .dart, .php, .elixir => true,
+        .rust, .python, .vyper, .go, .typescript, .javascript, .zig, .c, .cpp, .java, .ruby, .c_sharp, .kotlin, .lua, .scala, .swift, .dart, .php, .elixir => true,
         else => false,
     };
 }
@@ -640,7 +692,7 @@ fn loop_kind(language: models.Language, t: []const u8, node: ts.TSNode, content:
     if (std.mem.eql(u8, t, "loop_expression")) return .forever;
     if (std.mem.eql(u8, t, "for_statement")) {
         switch (language) {
-            .python, .kotlin => return .each,
+            .python, .vyper, .kotlin => return .each,
             .go => {
                 const n = ts.ts_node_named_child_count(node);
                 var i: u32 = 0;

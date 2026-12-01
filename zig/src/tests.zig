@@ -44,8 +44,16 @@ const callgraph = @import("index/callgraph.zig");
 const call_cost = @import("analysis/call_cost.zig");
 const db_schema = @import("analysis/db_schema.zig");
 const deploy_units = @import("analysis/deploy_units.zig");
+const units = @import("analysis/units.zig");
+const near_clones = @import("analysis/near_clones.zig");
+const complexity = @import("analysis/complexity.zig");
+const check = @import("check.zig");
 
 comptime {
+    _ = units;
+    _ = near_clones;
+    _ = complexity;
+    _ = check;
     _ = manifest_compliance;
     _ = spawn_scan;
     _ = dep_inventory;

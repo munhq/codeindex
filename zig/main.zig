@@ -5,14 +5,14 @@ const treesitter = @import("src/parser/treesitter.zig");
 const explorer = @import("src/index/explorer.zig");
 const server = @import("src/server/http.zig");
 const watcher = @import("src/watcher.zig");
-const storage = @import("src/storage/snapshot.zig");
 const filter = @import("src/core/filter.zig");
 const config = @import("src/core/config.zig");
-const scanner = @import("src/index/scanner.zig");
 const io = @import("src/core/io.zig");
 const ipc = @import("src/server/ipc.zig");
 const proxy = @import("src/server/proxy.zig");
 const follow = @import("src/server/follow.zig");
+const load = @import("src/index/load.zig");
+const check = @import("src/check.zig");
 const daemon_mod = @import("src/server/daemon.zig");
 
 // 0.2.0 changes two things a user can observe: the snapshot carries an identity
@@ -167,6 +167,9 @@ fn print_help() !void {
         \\
         \\USAGE:
         \\  codeindex [OPTIONS]
+        \\  codeindex check [--workspace DIR] [--base DIR] [--hook] [FILE[:START-END]...]
+        \\                        Report near clones, complex functions and large files
+        \\                        (exit 1 on a finding); see src/check.zig
         \\
         \\OPTIONS:
         \\  --mcp                 Run as an MCP server over stdio
@@ -534,6 +537,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
     io.init(allocator);
     defer io.deinit();
 
+    // `codeindex check …` is a one-shot command with its own arguments.
+    if (check.argv_of(allocator, init.args)) |argv| {
+        const code = check.run(allocator, argv);
+        io.deinit();
+        std.process.exit(code);
+    }
+
     // Before any chdir below: a relative argv[0] stops naming this binary once
     // the process moves to the project root.
     const self_exe = resolve_self_exe(allocator, init.args);
@@ -729,45 +739,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         // Fill `exp` in place: prefer the snapshot, fall back to a full scan.
         fn build(ctx: *@This()) void {
-            var loaded_ok = false;
-            if (ctx.snapshot_exists) {
-                std.debug.print("Loading from snapshot...\n", .{});
-                var stamps = storage.Stamps.init(ctx.allocator);
-                defer stamps.deinit();
-                if (storage.Snapshot.load_into(ctx.exp, ctx.allocator, ctx.snapshot_path, ctx.workspace_abs, &stamps)) |_| {
-                    loaded_ok = true;
-                    // A snapshot describes the workspace as it was when saved.
-                    // The watcher covers changes from now on; this covers every
-                    // change made while no server was running.
-                    if (scanner.reconcile_tree(ctx.allocator, ctx.exp, ctx.parser, ctx.f, ctx.workspace_root, ctx.max_file_size, .{}, &stamps)) |res| {
-                        if (res.added + res.changed + res.removed > 0) {
-                            std.debug.print("Snapshot reconciled: +{d} new, {d} changed, -{d} gone, {d} unchanged\n", .{ res.added, res.changed, res.removed, res.unchanged });
-                            storage.Snapshot.save(ctx.exp, ctx.snapshot_path, ctx.workspace_abs) catch {};
-                        }
-                    } else |err| {
-                        std.debug.print("Reconcile failed ({s}); index reflects the snapshot, not the working tree\n", .{@errorName(err)});
-                    }
-                } else |err| {
-                    // WorkspaceMismatch is the common one: a snapshot left by
-                    // another project, or by this directory in a previous life.
-                    // Say so plainly — silently serving it is the failure this
-                    // check exists to prevent — then index for real below.
-                    std.debug.print("Snapshot rejected ({s}), indexing fresh\n", .{@errorName(err)});
-                }
-            }
-            // Only scan if the snapshot didn't load AND nothing was partially
-            // populated — guards against duplicate entries on a mid-load error.
-            if (!loaded_ok and ctx.exp.file_count() == 0) {
-                std.debug.print("Indexing {s}...\n", .{ctx.workspace_root});
-                if (scanner.index_tree(ctx.allocator, ctx.exp, ctx.parser, ctx.f, ctx.workspace_root, ctx.max_file_size, .{})) |res| {
-                    if (res.capped) ctx.exp.set_status("Workspace too large — indexing stopped at the safety cap; results are partial. Narrow the scope with --workspace or CODEINDEX_WORKSPACE.");
-                    storage.Snapshot.save(ctx.exp, ctx.snapshot_path, ctx.workspace_abs) catch {};
-                    std.debug.print("Indexed {d} files, {d} symbols\n", .{ ctx.exp.file_count(), ctx.exp.symbol_count() });
-                } else |err| {
-                    std.debug.print("Indexing failed: {}\n", .{err});
-                }
-            }
-            ctx.exp.mark_indexing_complete();
+            load.fill(ctx.allocator, ctx.exp, ctx.parser, ctx.f, .{
+                .root = ctx.workspace_root,
+                .root_abs = ctx.workspace_abs,
+                .snapshot_path = ctx.snapshot_path,
+                .snapshot_exists = ctx.snapshot_exists,
+                .max_file_size = ctx.max_file_size,
+            });
         }
 
         // Background worker: set the watches, build the index, THEN read the

@@ -47,7 +47,7 @@ pub fn is_comment(t: []const u8, lang: models.Language) bool {
     if (std.mem.startsWith(u8, t, "//")) return true;
     if (std.mem.startsWith(u8, t, "/*")) return true;
     if (std.mem.startsWith(u8, t, "*")) return true;
-    if ((lang == .python or lang == .yaml or lang == .bash or lang == .ruby) and std.mem.startsWith(u8, t, "#")) return true;
+    if ((lang == .python or lang == .vyper or lang == .yaml or lang == .bash or lang == .ruby) and std.mem.startsWith(u8, t, "#")) return true;
     return false;
 }
 

@@ -147,6 +147,8 @@ The next time your agent starts, codeindex indexes your project in the backgroun
 | `cycles` | Circular dependency detection |
 | `duplication` | Reinvented free functions — the same job written twice |
 | `clones` | Copy-pasted function bodies, ignoring names and whitespace |
+| `near_clones` | Functions that hold the same code with small changes (other bounds, constants or calls), grouped into families |
+| `complexity` | Functions over the linter limits (100 code lines, 7 parameters, 15 branches, depth 4) and files over 1000 code lines |
 | `spawn_scan` | An interpreter started on a loop or a timer, across files, ranked by startup cost times spawn rate |
 | `deps` | Dependency inventory — duplicate versions, unreferenced crates, single-use crates |
 | `leak_shapes` | Shapes a leak has, each paired with the runtime series that decides it |
@@ -157,7 +159,23 @@ The next time your agent starts, codeindex indexes your project in the backgroun
 
 ## Supported Languages
 
-**40+ languages** via tree-sitter: Rust, Python, TypeScript/TSX, Go, Zig, C, C++, Java, Ruby, Bash, C#, Kotlin, Lua, Scala, Elixir, R, Swift, Dart, Haskell, TOML, JSON, YAML, HTML, CSS, SCSS, SQL, HCL, Dockerfile, Markdown, Nix, Make, and more.
+**40+ languages** via tree-sitter: Rust, Python, TypeScript/TSX, Go, Zig, C, C++, Java, Ruby, Bash, C#, Kotlin, Lua, Scala, Elixir, R, Swift, Dart, Haskell, Solidity, Vyper, TOML, JSON, YAML, HTML, CSS, SCSS, SQL, HCL, Dockerfile, Markdown, Nix, Make, and more.
+
+Vyper (`.vy`, `.vyi`) uses the Python grammar for its functions and statements; a line pass adds its `struct`, `event`, `interface` and `flag` blocks.
+
+## Quality check for people, CI and agents
+
+`codeindex check` runs `near_clones` and `complexity` from the command line:
+
+```sh
+codeindex check --workspace .                        # every finding of the tree
+codeindex check src/pool.rs:120-180                  # only the functions in these lines
+codeindex check --workspace . --base ../main         # only what this tree adds to ../main
+```
+
+Exit 0 means no finding, 1 means findings, 2 means the check did not run. With `--base`, a function that is over a limit in both trees is not a finding unless it got worse, and a near clone family is a finding only when it holds a pair that the base does not have.
+
+The Claude Code plugin runs `codeindex check --hook` after each `Edit`, `MultiEdit` and `Write`. When the touched functions are near clones or over a limit, the agent gets the finding at once, as the reason of a `block` decision. Set `CODEINDEX_CHECK=0` to turn the hook off.
 
 ## Configuration
 
