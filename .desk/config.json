@@ -56,7 +56,9 @@
   "budget": {
     "mode": "refuse",
     "checkSeconds": 60,
-    "checks": {}
+    "checks": {
+      "root": 105
+    }
   },
   "checkouts": [
     {
