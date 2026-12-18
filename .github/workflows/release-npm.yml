@@ -1,163 +1,73 @@
-# Publish the npm wrapper on a version tag.
+# Publish @munhq/codeindex to npm on a version tag, with npm trusted publishing (OIDC) and
+# provenance, through the shared workflow of munhq/.github. No npm token exists.
 #
-# The package carries no binary — 4 KB of JavaScript that resolves the release
-# asset for the platform, verifies it against the published SHA256SUMS and
-# executes it. It exists because every MCP directory installs servers the way npm
-# installs them: the official registry validates an npm version, Smithery runs
-# `npx`, mcp.so lists the same command. A compiled server with no npm name is
-# invisible to all three.
+# npmjs.com -> @munhq/codeindex -> Settings -> Trusted Publisher: GitHub Actions, owner munhq,
+# repository codeindex, workflow release-npm.yml, environment npm. npm checks THIS
+# file's name, so it stays release-npm.yml. munhq/.github README.md has the rest.
 #
-# ── Authentication, and why it is in two phases ───────────────────────────────
-#
-# The destination is Trusted Publishing (OIDC): npm accepts a publish proven by a
-# short-lived token GitHub mints for THIS repo and THIS workflow file, so no npm
-# token exists to leak or rotate. `id-token: write` below is what mints it.
-#
-# It cannot be phase one. A trusted publisher is configured on the package's
-# settings page at npmjs.com, and a package that has never been published has no
-# settings page. So:
-#
-#   Phase 1, once. Two ways, and the second exists because the first depends on a
-#   token setting npm is in the middle of restricting:
-#     a) An NPM_TOKEN secret whose token has BYPASS 2FA enabled — npmjs.com ->
-#        Access Tokens -> Granular, All packages (the name cannot be selected
-#        before it exists), Read and write, Bypass 2FA on. Paste at
-#        github.com/munhq/codeindex/settings/secrets/actions as NPM_TOKEN.
-#     b) The `otp` input on this workflow. A token WITHOUT bypass returns
-#        `EOTP: This operation requires a one-time password`, which no CI run can
-#        answer — so the code is supplied at dispatch instead. A TOTP code lives
-#        30 seconds, so this path SKIPS the two slow steps below to reach the
-#        publish in about 20 seconds. It says which checks it skipped rather than
-#        passing quietly, and they are the ones a tag push always runs.
-#   Phase 2, once, then forever tokenless:
-#     npmjs.com -> Packages -> @munhq/codeindex -> Settings -> Trusted Publisher
-#     Publisher: GitHub Actions | Owner: munhq | Repo: codeindex
-#     Workflow: release-npm.yml | Allowed actions: npm publish
-#     Then DELETE the NPM_TOKEN secret. This workflow switches by itself: the
-#     publish step uses the token only while the secret exists.
-#
-# Node 22 and npm 11.5.1 are MINIMUMS for OIDC. The rest of CI runs on whatever
-# the runner ships; pinning here means phase 2 fails with a version error rather
-# than a confusing auth error.
-#
-# ── Why this waits ───────────────────────────────────────────────────────────
-#
-# The wrapper downloads from the tag it is versioned as, so publishing it before
-# release.yml has uploaded the assets ships a package that 404s for everyone who
-# installs in that window. This waits for the assets instead of racing them.
+# The checks job holds what only this repository knows: the manifests agree on
+# the version, the resolver matches the release matrix, and the wrapper fetches
+# the release binary and answers an MCP handshake. The publish waits for it.
 name: release-npm
 
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: 'Pack and validate, but do not publish'
+      dry-run:
+        description: Pack and check, but do not publish
         type: boolean
         default: true
-      otp:
-        description: '6-digit npm 2FA code (only for the FIRST publish, see header)'
-        type: string
-        default: ''
 
-permissions:
-  contents: read
-  id-token: write   # load-bearing in phase 2: this is the OIDC proof
+permissions: {}
 
 jobs:
-  publish:
+  checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '22'
-          registry-url: 'https://registry.npmjs.org'   # required: it writes the
-                                                       # .npmrc both auth paths
-                                                       # read
-
-      # Only OIDC needs a newer npm than the runner ships, and this step costs
-      # ~30s — too much when a 30-second code is already ticking.
-      - name: npm must be new enough for OIDC
-        if: inputs.otp == ''
-        run: |
-          npm install -g npm@latest
-          npm --version
-
-      # The package version decides which release the wrapper downloads from, so
-      # it is checked rather than trusted: three files carry the number and they
-      # are edited by different hands.
-      #
-      # v0.3.2 was released before this workflow existed, so the first publish
-      # is a dispatch rather than a tag push. Every check below therefore keys
-      # off the package version, not GITHUB_REF_NAME, and a tag push additionally
-      # has to agree with it. Nothing is skipped just because no tag triggered
-      # the run — an unverified publish is the failure this file exists to stop.
-      - name: Resolve the version, and make the manifests agree
-        id: v
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: The manifests agree on the version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           PKG=$(node -p "require('./npm/package.json').version")
           SRV=$(node -p "require('./server.json').version")
           SRVPKG=$(node -p "require('./server.json').packages[0].version")
           MCPNAME=$(node -p "require('./npm/package.json').mcpName || ''")
           SRVNAME=$(node -p "require('./server.json').name")
-          if [ "$MCPNAME" != "$SRVNAME" ]; then
-            echo "::error::npm/package.json mcpName is '$MCPNAME', server.json name is '$SRVNAME'."
-            echo "::error::The official registry rejects the manifest unless the npm package names the server back."
-            exit 1
-          fi
-          for pair in "server.json:$SRV" "server.json/packages:$SRVPKG"; do
-            if [ "${pair#*:}" != "$PKG" ]; then
-              echo "::error::${pair%%:*} says ${pair#*:}, npm/package.json says $PKG"
-              exit 1
-            fi
+          [ "$MCPNAME" = "$SRVNAME" ] || { echo "::error::npm/package.json mcpName is '$MCPNAME', server.json name is '$SRVNAME'"; exit 1; }
+          for v in "$SRV" "$SRVPKG"; do
+            [ "$v" = "$PKG" ] || { echo "::error::server.json says $SRV/$SRVPKG, npm/package.json says $PKG"; exit 1; }
           done
-          if [ "${{ github.ref_type }}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$PKG" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match npm/package.json $PKG"
-            exit 1
+          if [ "$REF_TYPE" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$PKG" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match npm/package.json $PKG"; exit 1
           fi
-          echo "version=$PKG" >> "$GITHUB_OUTPUT"
-          echo "publishing @munhq/codeindex@$PKG against release v$PKG"
-
-      - name: The resolver must still match the release matrix
+      - name: The resolver matches the release matrix
         run: bash plugin/test_platform.sh
-
-      # release.yml builds six targets and a SHA256SUMS on this same tag. Poll
-      # for the checksum file: it is written last, after every asset is uploaded,
-      # so its presence means the whole set is there.
       - name: Wait for the release assets
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ steps.v.outputs.version }}
         run: |
           for i in $(seq 1 60); do
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
-                 --json assets --jq '.assets[].name' 2>/dev/null | grep -qx SHA256SUMS; then
-              echo "assets are up"
-              exit 0
+            if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx SHA256SUMS; then
+              echo "assets are up"; exit 0
             fi
-            echo "waiting for $TAG assets ($i/60)"
-            sleep 20
+            echo "waiting for $GITHUB_REF_NAME assets ($i/60)"; sleep 20
           done
-          echo "::error::release assets never appeared after 20 minutes"
-          exit 1
-
-      # Prove the thing being published actually works: fetch the real asset for
-      # this runner from the real release and complete a real handshake. A
-      # wrapper that resolves the wrong asset name fails here rather than in a
-      # stranger's editor, which is how the Mac 404 escaped once already.
-      # Downloads 53 MB, so it is the one check the OTP path cannot afford. Say
-      # so out loud: a skipped check that prints nothing reads as a passed one.
-      - name: Skipping the handshake check (OTP path)
-        if: inputs.otp != ''
-        run: |
-          echo "::warning::OTP path: skipped the download+handshake check to beat the 30s code expiry."
-          echo "::warning::Version agreement and the resolver/matrix check DID run. A tag push runs all of them."
-
-      - name: The wrapper must fetch and start the server
-        if: inputs.otp == ''
+          echo "::error::the release assets did not appear in 20 minutes"; exit 1
+      - name: The wrapper fetches and starts the server
+        if: github.ref_type == 'tag'
         working-directory: npm
         run: |
           node bin/postinstall.js
@@ -165,8 +75,7 @@ jobs:
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
             | timeout 120 node bin/codeindex-mcp.js > handshake.json
           node -e '
-            const fs = require("fs");
-            const line = fs.readFileSync("handshake.json", "utf8").split("\n").find(Boolean);
+            const line = require("fs").readFileSync("handshake.json", "utf8").split("\n").find(Boolean);
             const got = JSON.parse(line).result.serverInfo;
             const want = require("./package.json").version;
             if (got.name !== "codeindex" || got.version !== want) {
@@ -175,73 +84,14 @@ jobs:
             }
             console.log(`handshake ok: ${got.name} ${got.version}`);
           '
-          rm -f handshake.json
 
-      # E403 "You do not have permission to publish" says nothing about WHICH of
-      # the three possible causes it is: a name someone else owns, a token from
-      # the wrong account, or a token whose Packages-and-scopes selector does not
-      # cover a package that does not exist yet. These two lines separate them,
-      # and they print a username and package names — never the token.
-      - name: Who does the token belong to
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          echo "whoami: $(npm whoami 2>&1 | head -1)"
-          echo "writable packages (first 10):"
-          npm access list packages 2>&1 | head -10 || true
-
-      - name: Pack (dry run)
-        if: inputs.dry_run
-        working-directory: npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --dry-run --access public
-
-      # --provenance attests that the tarball came from this commit and this
-      # workflow, which is most of the reason to publish from CI at all. It needs
-      # a PUBLIC repo: npm cannot verify an attestation whose source nobody can
-      # read. Decided from the repository's own visibility rather than a
-      # hand-maintained flag.
-      #
-      # The token path and the OIDC path differ by one thing: whether
-      # NODE_AUTH_TOKEN is set. Phase 2 begins the moment the secret is deleted,
-      # with no edit here.
-      # Publishing is not idempotent, and re-tagging is normal after a failed
-      # release: both tag pushes start a run, and if the first is still in its
-      # wait loop when the second release succeeds, BOTH reach this point. One
-      # publishes and the other dies on
-      # "403 You cannot publish over the previously published versions".
-      # A version already on npm means the job's work is done, not that it failed.
-      - name: Skip if npm already has this version
-        id: already
-        run: |
-          VERSION=$(node -p "require('./npm/package.json').version")
-          if npm view "@munhq/codeindex@$VERSION" version >/dev/null 2>&1; then
-            echo "::notice::@munhq/codeindex@$VERSION is already on npm — nothing to publish."
-            echo "done=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "done=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Publish
-        if: "!inputs.dry_run && steps.already.outputs.done != 'true'"
-        working-directory: npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          OTP: ${{ inputs.otp }}
-        run: |
-          OTP_ARG=""
-          if [ -n "${OTP:-}" ]; then
-            echo "publishing with a one-time code supplied at dispatch"
-            OTP_ARG="--otp=$OTP"
-          elif [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "publishing with the NPM_TOKEN secret (phase 1)"
-          else
-            echo "no NPM_TOKEN secret — publishing with trusted publishing (OIDC)"
-          fi
-          if [ "${{ github.event.repository.private }}" = "false" ]; then
-            npm publish --access public --provenance $OTP_ARG
-          else
-            echo "::warning::repo is private, publishing WITHOUT provenance"
-            npm publish --access public $OTP_ARG
-          fi
+  publish:
+    needs: checks
+    permissions:
+      contents: read
+      id-token: write
+    uses: munhq/.github/.github/workflows/npm-publish.yml@c55e73cf8e19c318638976e5c0b1c70f441d3d52 # 2026-12-18
+    with:
+      package-dir: npm
+      wait-for-asset: SHA256SUMS
+      dry-run: ${{ inputs.dry-run || false }}
