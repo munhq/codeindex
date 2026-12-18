@@ -169,4 +169,4 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: munhq/.github/.github/workflows/attest-release.yml@011f2643e78e51bd00270468dc9c3c083ce0a655 # 2026-12-18
+    uses: munhq/.github/.github/workflows/attest-release.yml@4e17775dec4791bb0770716a5b6c295089828061 # 2026-12-18
