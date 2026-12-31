@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copy the parts of @munhq/mcp-kit that this package needs into npm/vendor.
 //
-// The kit is private, on GitHub Packages. This package is public, on npmjs.org,
+// The kit is private, in the npm registry of desk. This package is public, on npmjs.org,
 // and `curl … | sh` runs it on a machine that holds no token. A dependency on
 // the kit would therefore break the install for every user without a token, so
 // the pieces are copied in and shipped with the package.
@@ -9,7 +9,7 @@
 //   node scripts/vendor-mcp-kit.mjs 0.23.3
 //   node scripts/vendor-mcp-kit.mjs --from ../launchkit/packages/mcp-kit
 //
-// The first form packs the published tarball and needs NODE_AUTH_TOKEN that can
+// The first form packs the published tarball and needs one `desk login`, which can
 // read the package. The second form reads a checkout, which is what a machine
 // without a token uses; the version comes from that checkout's package.json.
 //
@@ -58,17 +58,11 @@ if (fromIndex !== -1) {
 }
 
 function fromTarball() {
-  const token = process.env.NODE_AUTH_TOKEN;
-  if (!token) throw new Error("NODE_AUTH_TOKEN is not set, and the kit is private; use --from <path> instead");
+  // `desk login` writes the token of the registry into the npm settings of the person.
   const work = mkdtempSync(join(tmpdir(), "vendor-mcp-kit-"));
-  writeFileSync(
-    join(work, ".npmrc"),
-    ["@munhq:registry=https://npm.pkg.github.com", `//npm.pkg.github.com/:_authToken=${token}`, ""].join("\n"),
-  );
-  execFileSync("npm", ["pack", `@munhq/mcp-kit@${version}`], {
+  execFileSync("npm", ["pack", "--@munhq:registry=https://desk.review/v1/npm/", `@munhq/mcp-kit@${version}`], {
     cwd: work,
     stdio: ["ignore", "ignore", "inherit"],
-    env: { ...process.env, npm_config_userconfig: join(work, ".npmrc") },
   });
   execFileSync("tar", ["xzf", `munhq-mcp-kit-${version}.tgz`], { cwd: work, stdio: "inherit" });
   return { dist: join(work, "package", "dist"), clean: () => rmSync(work, { recursive: true, force: true }) };
